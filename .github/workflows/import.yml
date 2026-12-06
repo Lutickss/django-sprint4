@@ -1,0 +1,23 @@
+name: Import Blogicum project
+on:
+  push:
+    paths:
+      - ".github/workflows/import.yml"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract project and commit sources
+        run: |
+          unzip -o submission.zip
+          git rm -f submission.zip
+          git rm -f .github/workflows/import.yml
+          git add -A
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Import completed Blogicum project"
+          git push
