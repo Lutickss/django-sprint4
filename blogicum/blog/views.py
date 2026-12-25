@@ -1,7 +1,7 @@
 from django.contrib.auth import get_user_model, login
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
-from django.db.models import Count, Q
+from django.db.models import Count
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
@@ -13,18 +13,26 @@ User = get_user_model()
 PAGE_SIZE = 10
 
 
-def published_posts():
-    return Post.objects.filter(
+def published_posts(posts=None):
+    if posts is None:
+        posts = Post.objects.all()
+    return posts.filter(
         pub_date__lte=timezone.now(),
         is_published=True,
         category__is_published=True,
-    ).select_related('author', 'category', 'location').annotate(
+    )
+
+
+def with_comments(posts):
+    return posts.select_related('author', 'category', 'location').annotate(
         comment_count=Count('comments')
-    ).order_by('-pub_date')
+    ).order_by(*Post._meta.ordering)
 
 
 def paginated_context(request, posts):
-    page_obj = Paginator(posts, PAGE_SIZE).get_page(request.GET.get('page'))
+    page_obj = Paginator(with_comments(posts), PAGE_SIZE).get_page(
+        request.GET.get('page')
+    )
     return {'page_obj': page_obj, 'post_list': page_obj.object_list}
 
 
@@ -34,15 +42,10 @@ def index(request):
     ))
 
 
-def post_detail(request, id):
-    posts = Post.objects.select_related('author', 'category', 'location')
-    public = Q(pub_date__lte=timezone.now(), is_published=True,
-               category__is_published=True)
-    if request.user.is_authenticated:
-        posts = posts.filter(Q(author=request.user) | public)
-    else:
-        posts = posts.filter(public)
-    post = get_object_or_404(posts, pk=id)
+def post_detail(request, post_id):
+    post = get_object_or_404(Post, pk=post_id)
+    if post.author != request.user:
+        post = get_object_or_404(published_posts(), pk=post_id)
     comments = post.comments.select_related('author').all()
     return render(request, 'blog/detail.html', {
         'post': post, 'comments': comments, 'form': CommentForm(),
@@ -53,7 +56,7 @@ def category_posts(request, category_slug):
     category = get_object_or_404(Category, slug=category_slug,
                                  is_published=True)
     context = paginated_context(
-        request, published_posts().filter(category=category)
+        request, published_posts(category.posts.all())
     )
     context['category'] = category
     return render(request, 'blog/category.html', context)
@@ -61,14 +64,9 @@ def category_posts(request, category_slug):
 
 def profile(request, username):
     profile_user = get_object_or_404(User, username=username)
-    posts = Post.objects.filter(author=profile_user).select_related(
-        'author', 'category', 'location'
-    ).annotate(comment_count=Count('comments')).order_by('-pub_date')
+    posts = profile_user.posts.all()
     if request.user != profile_user:
-        posts = posts.filter(
-            pub_date__lte=timezone.now(), is_published=True,
-            category__is_published=True,
-        )
+        posts = published_posts(posts)
     context = paginated_context(request, posts)
     context['profile'] = profile_user
     return render(request, 'blog/profile.html', context)
@@ -109,11 +107,11 @@ def create_post(request):
 def edit_post(request, post_id):
     post = get_object_or_404(Post, pk=post_id)
     if post.author != request.user:
-        return redirect('blog:post_detail', id=post_id)
+        return redirect('blog:post_detail', post_id=post_id)
     form = PostForm(request.POST or None, request.FILES or None, instance=post)
     if form.is_valid():
         form.save()
-        return redirect('blog:post_detail', id=post_id)
+        return redirect('blog:post_detail', post_id=post_id)
     return render(request, 'blog/create.html', {'form': form})
 
 
@@ -121,7 +119,7 @@ def edit_post(request, post_id):
 def delete_post(request, post_id):
     post = get_object_or_404(Post, pk=post_id)
     if post.author != request.user:
-        return redirect('blog:post_detail', id=post_id)
+        return redirect('blog:post_detail', post_id=post_id)
     if request.method == 'POST':
         post.delete()
         return redirect('blog:profile', username=request.user.username)
@@ -139,18 +137,18 @@ def add_comment(request, post_id):
         comment.author = request.user
         comment.post = post
         comment.save()
-    return redirect('blog:post_detail', id=post_id)
+    return redirect('blog:post_detail', post_id=post_id)
 
 
 @login_required
 def edit_comment(request, post_id, comment_id):
     comment = get_object_or_404(Comment, pk=comment_id, post_id=post_id)
     if comment.author != request.user:
-        return redirect('blog:post_detail', id=post_id)
+        return redirect('blog:post_detail', post_id=post_id)
     form = CommentForm(request.POST or None, instance=comment)
     if form.is_valid():
         form.save()
-        return redirect('blog:post_detail', id=post_id)
+        return redirect('blog:post_detail', post_id=post_id)
     return render(request, 'blog/comment.html', {
         'comment': comment, 'form': form,
     })
@@ -160,10 +158,10 @@ def edit_comment(request, post_id, comment_id):
 def delete_comment(request, post_id, comment_id):
     comment = get_object_or_404(Comment, pk=comment_id, post_id=post_id)
     if comment.author != request.user:
-        return redirect('blog:post_detail', id=post_id)
+        return redirect('blog:post_detail', post_id=post_id)
     if request.method == 'POST':
         comment.delete()
-        return redirect('blog:post_detail', id=post_id)
+        return redirect('blog:post_detail', post_id=post_id)
     return render(request, 'blog/comment.html', {
         'comment': comment,
     })
